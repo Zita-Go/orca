@@ -10,12 +10,12 @@ import {
   RUST_PTY_HANDOVER_PROTOCOL_VERSION
 } from '../protocol/daemon-protocol-version'
 import { resolveDaemonUnixSocketPath } from '../endpoint/publication/daemon-socket-endpoint-path'
+import type { DaemonProcessHandle } from './daemon-spawner'
 import {
   describeHandoverDeclineReason,
   liveHandoverDeclineReason,
   logKeepingRunningDaemon
 } from './daemon-live-handover-gate'
-import type { DaemonProcessHandle } from './daemon-spawner'
 
 export { liveHandoverDeclineReason }
 
@@ -89,7 +89,9 @@ export async function trySameProtocolDaemonHandover(params: {
   protocolVersion?: number
   launchStaged: StagedDaemonLaunchFn
 }): Promise<DaemonProcessHandle | null> {
-  const declineReason = liveHandoverDeclineReason('same-protocol')
+  const declineReason = await liveHandoverDeclineReason('same-protocol', {
+    runtimeDir: params.runtimeDir
+  })
   if (declineReason) {
     logKeepingRunningDaemon(declineReason)
     return null
@@ -245,7 +247,9 @@ export async function tryCrossProtocolDaemonHandover(params: {
     tokenPath: string
   }
 }): Promise<boolean> {
-  const declineReason = liveHandoverDeclineReason('cross-protocol')
+  const declineReason = await liveHandoverDeclineReason('cross-protocol', {
+    runtimeDir: dirname(params.legacy.tokenPath)
+  })
   if (declineReason) {
     logKeepingRunningDaemon(declineReason)
     return false

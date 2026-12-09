@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { resolveTerminalScopes } from './terminal-scopes'
+import { ensureBoundTerminalSlice, resolveTerminalScopes } from './terminal-scopes'
 
 let shim: string | undefined
 
@@ -32,5 +32,58 @@ describe.skipIf(process.platform === 'win32')('resolveTerminalScopes', () => {
     })
 
     expect(resolved.scopes).toMatchObject({ on: { envBinary: '/usr/bin/env' } })
+  })
+
+  it('reuses an already-loaded slice only when BindsTo matches and never stops a reused slice on probe failure', () => {
+    const calls: string[][] = []
+    const reused = ensureBoundTerminalSlice(
+      'orca_ptys_host1.slice',
+      'orca-terminal-host-1.scope',
+      {},
+      (program, args) => {
+        calls.push([program, ...args])
+        if (program === 'busctl') {
+          return { code: 1, timedOut: false, stdout: '' }
+        }
+        return { code: 0, timedOut: false, stdout: 'BindsTo=orca-terminal-host-1.scope\n' }
+      }
+    )
+    expect(reused).toEqual({ ok: true, created: false })
+    expect(calls.map((c) => c[0])).toEqual(['busctl', 'systemctl'])
+
+    const mismatched = ensureBoundTerminalSlice(
+      'orca_ptys_host1.slice',
+      'orca-terminal-host-1.scope',
+      {},
+      (program) =>
+        program === 'busctl'
+          ? { code: 1, timedOut: false, stdout: '' }
+          : { code: 0, timedOut: false, stdout: 'BindsTo=orca-daemon-other.scope\n' }
+    )
+    expect(mismatched).toEqual({ ok: false, timedOut: false })
+
+    const stoppedSlices: string[] = []
+    const failedProbe = resolveTerminalScopes({
+      env: { PATH: '/usr/bin:/bin' },
+      platform: 'linux',
+      daemonScope: 'orca-daemon-reused.scope',
+      unifiedCgroup: () => true,
+      findExecutable: (name) => `/usr/bin/${name}`,
+      run: (program, args) => {
+        if (program === 'busctl') {
+          return { code: 1, timedOut: false, stdout: '' }
+        }
+        if (program === 'systemctl' && args.includes('show')) {
+          return { code: 0, timedOut: false, stdout: 'BindsTo=orca-daemon-reused.scope\n' }
+        }
+        if (program === 'systemctl' && args.includes('stop')) {
+          stoppedSlices.push(args.at(-1) ?? '')
+          return { code: 0, timedOut: false, stdout: '' }
+        }
+        return { code: 1, timedOut: false, stdout: '' }
+      }
+    })
+    expect(failedProbe.scopes).toEqual({ off: 'slice_unavailable' })
+    expect(stoppedSlices).toEqual([])
   })
 })

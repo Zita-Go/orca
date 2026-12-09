@@ -1,7 +1,8 @@
 import { dirname } from 'node:path'
 import {
   detachSharedRustPtyHostClient,
-  getActiveRustPtyHostClient
+  getActiveRustPtyHostClient,
+  setDetachedRustPtyHostHandoverExporting
 } from '../../pty/rust-pty-host/pty-backend'
 import type { RustPtyHostClient } from '../../pty/rust-pty-host/rust-pty-host-client'
 import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
@@ -97,6 +98,7 @@ export class DaemonHandoverController {
         this.exporting = false
         this.exportedRustClient = null
       } else {
+        setDetachedRustPtyHostHandoverExporting(true)
         ctx.log().log('handover-exported', { count: result.exportedCount })
       }
       return result
@@ -111,6 +113,7 @@ export class DaemonHandoverController {
     this.exporting = false
     this.exportedRustClient = null
     await abortTerminalHostHandover()
+    setDetachedRustPtyHostHandoverExporting(false)
     ctx.log().log('handover-aborted')
     return { ok: true }
   }
