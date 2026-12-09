@@ -16,7 +16,16 @@ type Harness = {
   scroll: () => ReturnType<typeof useNativeChatTranscriptScroll>
   handlers: ReturnType<typeof nativeChatReaderScrollInputHandlers>
   pins: () => number
+  returns: () => number
   moveTo: (distance: number) => void
+  scrollEvent: () => void
+  queuedMark: (distance: number) => void
+  pendingApplication: (geometry: {
+    scrollTop: number
+    scrollHeight: number
+    clientHeight: number
+  }) => void
+  setScrollHeight: (value: number) => void
   grow: (delta: number) => void
   frames: (count?: number) => void
   advance: (ms: number) => void
@@ -77,12 +86,18 @@ function createHarness(): Harness {
   document.body.appendChild(scroller)
 
   const marks = createProgrammaticScrollMarks()
-  const scrollToEnd = vi.fn(() => {
-    const target = scroller.scrollHeight - scroller.clientHeight
+  const onReturnToEnd = vi.fn()
+  let pendingGeometry: { scrollTop: number; scrollHeight: number; clientHeight: number } | null =
+    null
+  const writeOffset = (offset: number) => {
+    const target = Math.max(0, Math.min(offset, scroller.scrollHeight - scroller.clientHeight))
     if (scroller.scrollTop !== target) {
       scroller.scrollTop = target
       marks.mark(target)
     }
+  }
+  const scrollToEnd = vi.fn(() => {
+    writeOffset(scroller.scrollHeight)
   })
 
   const scrollRef = { current: scroller }
@@ -94,6 +109,11 @@ function createHarness(): Harness {
   }
   const consumeProgrammaticScroll = (event: Event) =>
     marks.consume(event, scroller.scrollTop, scroller.scrollHeight - scroller.clientHeight)
+  const takePendingApplicationGeometry = () => {
+    const pending = pendingGeometry
+    pendingGeometry = null
+    return pending
+  }
   const reconcileReaderScroll = () => {}
 
   const { result, unmount } = renderHook(() =>
@@ -109,12 +129,15 @@ function createHarness(): Harness {
       scrollToEnd,
       restoreScrollOffset,
       consumeProgrammaticScroll,
+      takePendingApplicationGeometry,
       reconcileReaderScroll,
+      onReturnToEnd,
       transcriptKey: 'chat-reader-input'
     })
   )
 
   scrollToEnd.mockClear()
+  onReturnToEnd.mockClear()
 
   const handlers = nativeChatReaderScrollInputHandlers({
     onReaderScroll: () => result.current.recordReaderScroll(),
@@ -122,12 +145,16 @@ function createHarness(): Harness {
     onScrollGesture: (gesture) => result.current.forwardedGesture(gesture)
   })
 
-  const moveTo = (distance: number) => {
-    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - distance
+  const scrollEvent = () => {
     // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: minimal UIEvent wrapper for scroll handler tests.
     result.current.onScroll({
       nativeEvent: new Event('scroll')
     } as unknown as UIEvent<HTMLDivElement>)
+  }
+
+  const moveTo = (distance: number) => {
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - distance
+    scrollEvent()
   }
 
   return {
@@ -135,7 +162,18 @@ function createHarness(): Harness {
     scroll: () => result.current,
     handlers,
     pins: () => scrollToEnd.mock.calls.length,
+    returns: () => onReturnToEnd.mock.calls.length,
     moveTo,
+    scrollEvent,
+    queuedMark: (distance: number) => {
+      writeOffset(scroller.scrollHeight - scroller.clientHeight - distance)
+    },
+    pendingApplication: (geometry) => {
+      pendingGeometry = geometry
+    },
+    setScrollHeight: (value: number) => {
+      scrollHeight = value
+    },
     grow: (delta: number) => {
       scrollHeight += delta
       for (const callback of resizeCallbacks) {
@@ -473,6 +511,52 @@ it.each<{
       h.wheel(-30)
       h.moveTo(30)
       h.grow(-20)
+    },
+    following: false,
+    pins: 0
+  },
+  {
+    name: 'queued marked application landing during hold does not re-arm on release',
+    run: (h) => {
+      h.pointerDown(697)
+      h.moveTo(100)
+      h.setScrollHeight(2800)
+      h.queuedMark(3)
+      h.pendingApplication({ scrollTop: 2297, scrollHeight: 2800, clientHeight: 500 })
+      h.pointerUp()
+      h.scrollEvent()
+      h.grow(20)
+      expect(h.returns()).toBe(0)
+      expect(h.scroller.scrollTop).toBe(2297)
+    },
+    following: false,
+    pins: 0
+  },
+  {
+    name: 'delayed selection scroll past 250ms after pointerup stays detached',
+    run: (h) => {
+      h.pointerDown(350)
+      h.scroller.scrollTop = 2470
+      h.pointerUp()
+      h.advance(260)
+      h.scrollEvent()
+      h.frames()
+      expect(h.scroller.scrollTop).toBe(2470)
+    },
+    following: false,
+    pins: 0
+  },
+  {
+    name: 'probe-touch-sub4-late-tail detaches after 260ms inertia',
+    run: (h) => {
+      h.touchDragStart()
+      h.moveTo(3)
+      h.touchEnd()
+      h.frames()
+      h.advance(260)
+      h.moveTo(20)
+      h.frames()
+      expect(h.scroller.scrollTop).toBe(2480)
     },
     following: false,
     pins: 0

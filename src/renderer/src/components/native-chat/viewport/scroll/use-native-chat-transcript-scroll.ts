@@ -70,16 +70,22 @@ export function useNativeChatTranscriptScroll({
     return geometry
   }, [scrollRef, setShowJump])
 
-  const { hasReaderInput, noteReaderInput, setLastScrollProgrammatic, clearReaderInput } =
-    useNativeChatReaderInputActivity({
-      scrollRef,
-      isVisibleRef,
-      followingRef,
-      previousDistanceFromEndRef,
-      isAlignPending,
-      syncScrollState,
-      onReturnToEnd
-    })
+  const {
+    hasReaderInput,
+    noteReaderInput,
+    observeScrollMovement,
+    setLastScrollProgrammatic,
+    clearReaderInput
+  } = useNativeChatReaderInputActivity({
+    scrollRef,
+    isVisibleRef,
+    followingRef,
+    previousDistanceFromEndRef,
+    isAlignPending,
+    syncScrollState,
+    onLeaveEnd,
+    onReturnToEnd
+  })
 
   const leaveEnd = useCallback(() => {
     followingRef.current = false
@@ -133,6 +139,7 @@ export function useNativeChatTranscriptScroll({
       previousGeometryRef.current = previous
       const programmatic = consumeProgrammaticScroll(event.nativeEvent, previous)
       setLastScrollProgrammatic(programmatic)
+      observeScrollMovement(geometry, previous, programmatic)
       observeForwardedMovement(geometry, programmatic)
       const wasFollowing = followingRef.current
       const readerInput = hasReaderInput()
@@ -172,6 +179,7 @@ export function useNativeChatTranscriptScroll({
       hasReaderInput,
       isAlignPending,
       observeForwardedMovement,
+      observeScrollMovement,
       onLeaveEnd,
       onReturnToEnd,
       readerReturn,
