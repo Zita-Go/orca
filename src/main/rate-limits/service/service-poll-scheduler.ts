@@ -114,7 +114,12 @@ function isEligibleScheduledFailureRetry(
     return false
   }
   const kind = limits.usageMetadata?.failureKind
-  return kind !== 'missing-scope' && kind !== 'no-subscription' && kind !== 'usage-unavailable'
+  return (
+    kind !== 'missing-scope' &&
+    kind !== 'no-subscription' &&
+    kind !== 'usage-unavailable' &&
+    !(provider === 'kimi' && kind === 'delegated-refresh-required')
+  )
 }
 
 export function dueScheduledFailureRetryProviders(args: {
