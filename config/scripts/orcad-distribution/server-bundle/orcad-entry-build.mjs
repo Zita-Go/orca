@@ -45,6 +45,7 @@ export const ORCAD_CHILD_ENTRY_POINTS = {
   codexHistoryDiskUsage:
     'src/main/codex/history/disk-usage/codex-history-disk-usage-worker-entry.ts',
   codexAccountCopies: 'src/main/codex/history/shared-store/codex-account-copies-worker-entry.ts',
+  codexHistoryBackfill: 'src/main/codex/history/backfill/codex-history-backfill-worker-entry.ts',
   codexRolloutHistoryReferences:
     'src/main/codex/history/cleanup/codex-rollout-history-references-worker-entry.ts',
   codexProjectTrust: 'src/main/codex/trust/project-trust/codex-project-trust-worker-entry.ts',
