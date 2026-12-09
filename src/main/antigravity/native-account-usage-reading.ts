@@ -30,6 +30,7 @@ export type AntigravityUsageLoginToken = (
   | {
       kind: 'keychain'
       fingerprint: string
+      createdAt?: string
       accountId: string | null
       email: string | null
     }
@@ -103,7 +104,7 @@ export async function resolvePromptFreeLogin(
     if ('credential' in quiet) {
       return credentialLogin(quiet.credential)
     }
-    const known = await deps.logins.known(vault, quiet.fingerprint, persistVerified)
+    const known = await deps.logins.known(vault, quiet, persistVerified)
     const activeAccountId =
       known?.accountId && vault.accounts.some((account) => account.id === known.accountId)
         ? known.accountId
@@ -115,6 +116,7 @@ export async function resolvePromptFreeLogin(
       login: {
         kind: 'keychain',
         fingerprint: quiet.fingerprint,
+        ...(quiet.createdAt ? { createdAt: quiet.createdAt } : {}),
         oauthGrant: deps.accountSwitchingEnabled() && quiet.settled ? known?.oauthGrant : undefined,
         accountId: activeAccountId,
         email: known?.email ?? matched?.email ?? null
@@ -195,23 +197,29 @@ export async function recordAntigravityUsageReading(
         : null)
     account = { id: accountId, email: after.login.email ?? before.email }
   } else if (after.login.kind === 'keychain') {
-    if (after.login.fingerprint === before.fingerprint) {
+    if (after.activeAccountId && before.accountId && after.activeAccountId !== before.accountId) {
+      return {
+        switched: true,
+        account: null,
+        accounts: buildAntigravityAccountUsageList(vault, target, after.activeAccountId)
+      }
+    }
+    const sameFingerprint = after.login.fingerprint === before.fingerprint
+    const sameVerifiedRefresh = Boolean(
+      !sameFingerprint &&
+      before.createdAt &&
+      after.login.createdAt &&
+      after.login.createdAt === before.createdAt &&
+      before.accountId !== null &&
+      after.activeAccountId === before.accountId
+    )
+    if (sameFingerprint || sameVerifiedRefresh) {
       const accountId =
         after.activeAccountId ??
         (before.accountId && vault.accounts.some((entry) => entry.id === before.accountId)
           ? before.accountId
           : null)
       account = { id: accountId, email: after.login.email ?? before.email }
-    } else if (
-      after.activeAccountId &&
-      before.accountId &&
-      after.activeAccountId !== before.accountId
-    ) {
-      return {
-        switched: true,
-        account: null,
-        accounts: buildAntigravityAccountUsageList(vault, target, after.activeAccountId)
-      }
     }
   }
 
