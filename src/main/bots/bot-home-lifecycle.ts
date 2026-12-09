@@ -1,11 +1,19 @@
 // A person's Home Chat over its life: opened as it is while it runs the agent's own CLI, else replaced by
 // a new one that takes over its queued messages and its Home name.
 import { randomUUID } from 'node:crypto'
-import type { Bot } from '../../shared/bot-types'
-import { botHome, botHomeOpenable, type BotHomeOf } from '../../shared/bots/bot-home-of'
+import { isBotAgent, type Bot } from '../../shared/bot-types'
+import { isBotGroupMemberSession } from '../../shared/bots/bot-group'
+import {
+  botHome,
+  botHomeKey,
+  botHomeOpenable,
+  botHomes,
+  type BotHomeOf
+} from '../../shared/bots/bot-home-of'
+import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
 import { carryQueuedMessages } from './bot-chat-queued-carry'
 import type { BotChatDependencies, BotChatHost } from './bot-chat-session'
-import { nameNewHome } from './bot-home-chat-name'
+import { botHomeRootOf, nameNewHome } from './bot-home-chat-name'
 
 export function botHomeLifecycle(
   deps: Pick<
@@ -18,6 +26,8 @@ export function botHomeLifecycle(
     | 'closeChat'
     | 'handOverRuns'
     | 'dropUnreadMail'
+    | 'isThreadLinked'
+    | 'homeOfChat'
   >
 ) {
   /** Retired first, so a failure restores the old tab and leaves the agent pointing at its old Home. */
@@ -64,6 +74,96 @@ export function botHomeLifecycle(
     return sessionId
   }
 
+  /** Adopts an existing continuation chat in the bot's home folder as the new Home, retiring the
+   *  stopped Home it replaced so mail and runs route to the continuation. */
+  const adopt = async (
+    host: BotChatHost,
+    bot: Bot,
+    of: BotHomeOf,
+    replacedSessionId: string,
+    nextSessionId: string
+  ): Promise<Bot | null> => {
+    if (!botHomeOpenable(bot, of) || nextSessionId === replacedSessionId) {
+      return null
+    }
+    const rootOf = botHomeRootOf(host)
+    const currentHome = botHome(bot, of)
+    const replacedRoot = rootOf(replacedSessionId)
+    const nextRoot = rootOf(nextSessionId)
+    if (!currentHome || rootOf(currentHome) !== replacedRoot || nextRoot === replacedRoot) {
+      return null
+    }
+    const existingHomeRoots = new Set(botHomes(bot).map((entry) => rootOf(entry.sessionId)))
+    if (
+      existingHomeRoots.has(nextRoot) ||
+      isBotGroupMemberSession(nextSessionId) ||
+      isBotGroupMemberSession(nextRoot) ||
+      deps.isThreadLinked?.(nextSessionId) === true ||
+      (nextRoot !== nextSessionId && deps.isThreadLinked?.(nextRoot) === true) ||
+      (deps.homeOfChat && botHomeKey(deps.homeOfChat(bot, nextSessionId)) !== botHomeKey(of))
+    ) {
+      return null
+    }
+    const nextRecord = host.deps.store.getConversation(nextSessionId)
+    if (
+      !nextRecord ||
+      host.deps.store.isSessionUnreadable?.(nextSessionId) ||
+      host.deps.store.isSessionInBackground?.(nextSessionId) ||
+      !host.isSessionTabVisible(nextSessionId) ||
+      !botOfHomeWorkspace([bot], nextRecord.location.workspaceId)
+    ) {
+      return null
+    }
+    if (of === 'owner' ? !isBotAgent(nextRecord.provider) : nextRecord.provider !== bot.agent) {
+      return null
+    }
+    const oldSessionId =
+      currentHome !== replacedSessionId &&
+      !host.isSessionTabVisible(replacedSessionId) &&
+      host.isSessionTabVisible(currentHome)
+        ? currentHome
+        : host.deps.store.getConversation(replacedSessionId)
+          ? replacedSessionId
+          : currentHome
+    const hadOld = Boolean(host.deps.store.getConversation(oldSessionId))
+    const wasActive = hadOld && of === 'owner' && deps.isTabActive?.(bot, oldSessionId) === true
+    if (hadOld) {
+      const closed = await deps.closeChat(oldSessionId)
+      if (!closed.stopped) {
+        throw new Error(`bot_chat_close_failed: ${closed.reason ?? 'unknown'}`)
+      }
+    }
+    const nextAgent =
+      of === 'owner' && isBotAgent(nextRecord.provider) && nextRecord.provider !== bot.agent
+        ? nextRecord.provider
+        : undefined
+    let saved: Bot
+    try {
+      saved = await deps.bots.setHome(bot.id, of, nextSessionId, nextAgent)
+    } catch (error) {
+      if (hadOld && of === 'owner') {
+        const restore = wasActive && deps.activateTab ? deps.activateTab : deps.showTab
+        await restore(bot, oldSessionId).catch(() => undefined)
+      }
+      throw error
+    }
+    if (wasActive) {
+      await deps
+        .activateTab?.(saved, nextSessionId)
+        .catch((error: unknown) =>
+          console.warn('[bots] the adopted Home tab was not brought to the front:', error)
+        )
+    }
+    await deps.handOverRuns?.(saved, of, oldSessionId, nextSessionId)
+    await carryQueuedMessages(host, oldSessionId, nextSessionId)
+    await deps.dropUnreadMail(bot, replacedRoot)
+    if (oldSessionId !== replacedRoot) {
+      await deps.dropUnreadMail(bot, oldSessionId)
+    }
+    await nameNewHome(host, saved, of, nextSessionId, oldSessionId)
+    return saved
+  }
+
   /** The current Home, or a new one when it is gone or runs another CLI than the agent's. */
   const open = (host: BotChatHost, bot: Bot, of: BotHomeOf): Promise<string> | string => {
     const home = botHome(bot, of)
@@ -71,5 +171,5 @@ export function botHomeLifecycle(
     return record?.provider === bot.agent ? record.sessionId : replace(host, bot, of)
   }
 
-  return { replace, open }
+  return { replace, adopt, open }
 }
